@@ -1,5 +1,7 @@
 # AI Q&A API
 
+[![CI](https://github.com/Vinaykumar2113/AI-LLM-Question-Answering-API/actions/workflows/ci.yml/badge.svg)](https://github.com/Vinaykumar2113/AI-LLM-Question-Answering-API/actions/workflows/ci.yml)
+
 An AI Question-Answering API built with Python/FastAPI, JWT authentication, Redis, PostgreSQL, Docker and an external LLM provider.
 
 ## Run locally with Docker
