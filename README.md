@@ -1,6 +1,8 @@
-# Production AI Q&A API
+# AI Q&A API
 
-A small production-oriented AI Question-Answering API built with Python/FastAPI, JWT authentication, Redis, PostgreSQL, Docker and an external LLM provider.
+[![CI](https://github.com/Vinaykumar2113/AI-LLM-Question-Answering-API/actions/workflows/ci.yml/badge.svg)](https://github.com/Vinaykumar2113/AI-LLM-Question-Answering-API/actions/workflows/ci.yml)
+
+An AI Question-Answering API built with Python/FastAPI, JWT authentication, Redis, PostgreSQL, Docker and an external LLM provider.
 
 ## Run locally with Docker
 
@@ -14,6 +16,15 @@ docker compose up --build
 
 4. Open Swagger UI at `http://localhost:8000/docs`.
 
+## Tests
+
+```bash
+pip install -r requirements.txt
+pytest -q
+```
+
+The tests use SQLite and a fake LLM, so they need no API key, PostgreSQL or Redis.
+
 ## API flow
 
 - `POST /auth/login` — OAuth2 password-style login that returns a JWT.
@@ -21,9 +32,11 @@ docker compose up --build
 - `GET /health` — API, Redis and PostgreSQL health checks.
 - `GET /metrics` — Prometheus metrics; admin role only.
 
-Demo credentials are embedded only for this assessment; a real system should use an identity provider and persistent user store.
+The demo users in `app/main.py` have public passwords. Replace them with a real user store before hosting this anywhere.
 
-## Production architecture
+## Planned production architecture
+
+This repo contains the API, PostgreSQL and Redis. The load balancer, Kubernetes, queue and LLM gateway described from here on are a design, not code.
 
 Users → Load Balancer/API Gateway → Kubernetes/ECS FastAPI replicas → Redis + Queue → LLM Gateway → LLM APIs
 
