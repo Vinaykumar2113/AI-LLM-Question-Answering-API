@@ -1,24 +1,27 @@
 import asyncio
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
-from openai import AsyncOpenAI
+from openai import APITimeoutError, AsyncOpenAI
 from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
 from redis.asyncio import Redis
 from sqlalchemy import String, Text, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from pydantic import BaseModel, Field
 from starlette.responses import Response
 from passlib.context import CryptContext
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+asyncpg://app:app@db:5432/aiqa")
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
-JWT_SECRET = os.getenv("JWT_SECRET", "change-me-in-production")
+# With no JWT_SECRET set, a random one is used, so logins end when the server restarts.
+JWT_SECRET = os.getenv("JWT_SECRET") or secrets.token_urlsafe(48)
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -93,7 +96,7 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
     yield
     if redis:
-        await redis.close()
+        await redis.aclose()
     await engine.dispose()
 
 app = FastAPI(title="Production AI Q&A API", version="1.0.0", lifespan=lifespan)
@@ -101,13 +104,17 @@ app = FastAPI(title="Production AI Q&A API", version="1.0.0", lifespan=lifespan)
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     start = time.perf_counter()
+    status_code = 500
     try:
         response = await call_next(request)
+        status_code = response.status_code
         return response
     finally:
         elapsed = time.perf_counter() - start
-        path = request.url.path
-        REQUEST_COUNT.labels(request.method, path, str(getattr(locals().get("response", None), "status_code", 500))).inc()
+        # Unknown paths share one label, so random URLs cannot create endless metrics.
+        route = request.scope.get("route")
+        path = route.path if route else "unmatched"
+        REQUEST_COUNT.labels(request.method, path, str(status_code)).inc()
         REQUEST_LATENCY.labels(request.method, path).observe(elapsed)
 
 @app.get("/health")
@@ -164,13 +171,14 @@ async def call_llm(question: str) -> tuple[str, int, int]:
                 await asyncio.sleep(0.5 * (2 ** attempt))
     raise last_error or RuntimeError("LLM request failed")
 
+class ChatRequest(BaseModel):
+    question: str = Field(max_length=4000)
+
 @app.post("/chat")
-async def chat(payload: dict, current_user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    question = str(payload.get("question", "")).strip()
+async def chat(payload: ChatRequest, current_user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="question is required")
-    if len(question) > 4000:
-        raise HTTPException(status_code=413, detail="question is too long")
 
     # Per-user distributed rate limit: 30 requests/minute.
     try:
@@ -193,7 +201,7 @@ async def chat(payload: dict, current_user=Depends(get_current_user), db: AsyncS
         LLM_COUNT.labels("success").inc()
         LLM_TOKENS.labels("prompt").inc(prompt_tokens)
         LLM_TOKENS.labels("completion").inc(completion_tokens)
-    except asyncio.TimeoutError:
+    except APITimeoutError:
         LLM_COUNT.labels("timeout").inc()
         raise HTTPException(status_code=504, detail="LLM request timed out")
     except Exception:
